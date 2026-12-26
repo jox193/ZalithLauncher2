@@ -110,6 +110,26 @@ data class GamepadRemapper(
         if (event.keyCode == KeyEvent.KEYCODE_UNKNOWN) return false
         if (event.repeatCount > 0) return false
 
+        val pressed = event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_MULTIPLE
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                handleMotionIfDifferent(MotionEvent.AXIS_HAT_Y, if (pressed) -1f else 0f, gamepadViewModel)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                handleMotionIfDifferent(MotionEvent.AXIS_HAT_Y, if (pressed) 1f else 0f, gamepadViewModel)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                handleMotionIfDifferent(MotionEvent.AXIS_HAT_X, if (pressed) -1f else 0f, gamepadViewModel)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                handleMotionIfDifferent(MotionEvent.AXIS_HAT_X, if (pressed) 1f else 0f, gamepadViewModel)
+                return true
+            }
+        }
+
         val mappedSource = getRemappedSource(event)
         val currentValue = getRemappedValue(mappedSource, event)
         val lastValue = currentKeyValues[mappedSource]

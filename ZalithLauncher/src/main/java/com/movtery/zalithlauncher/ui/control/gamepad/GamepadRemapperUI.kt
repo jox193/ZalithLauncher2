@@ -211,14 +211,29 @@ fun GamepadRemapperDialog(
 
                             if (
                                 isListening1 &&
-                                currentRemap.isMotion.not() &&
                                 keyEvent.repeatCount <= 0 &&
                                 keyCode != KeyEvent.KEYCODE_UNKNOWN &&
                                 (keyEvent.device.isGamepadDevice() || keyEvent.isGamepadKeyEvent())
                             ) {
-                                isListening = false
-                                keyMapping[keyCode] = currentRemap.code
-                                nextOrFinish()
+                                if (!currentRemap.isMotion) {
+                                    isListening = false
+                                    keyMapping[keyCode] = currentRemap.code
+                                    nextOrFinish()
+                                } else if (
+                                    (currentRemap == GamepadRemap.MotionHatX &&
+                                            (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) ||
+                                    (currentRemap == GamepadRemap.MotionHatY &&
+                                            (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN))
+                                ) {
+                                    isListening = false
+                                    val hatAxis = if (currentRemap == GamepadRemap.MotionHatX) {
+                                        MotionEvent.AXIS_HAT_X
+                                    } else {
+                                        MotionEvent.AXIS_HAT_Y
+                                    }
+                                    motionMapping[hatAxis] = currentRemap.code
+                                    nextOrFinish()
+                                }
                             }
                         }
                         is GamepadRemapperViewModel.Event.Axis -> {

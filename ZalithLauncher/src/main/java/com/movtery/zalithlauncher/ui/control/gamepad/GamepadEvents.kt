@@ -452,8 +452,12 @@ fun KeyEvent.isGamepadKeyEvent(): Boolean {
 }
 
 private fun KeyEvent.isDpadKeyEvent(): Boolean {
-    return (isFromSource(InputDevice.SOURCE_GAMEPAD) && isFromSource(InputDevice.SOURCE_DPAD)) &&
-            device.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC
+    return (isFromSource(InputDevice.SOURCE_DPAD) || isFromSource(InputDevice.SOURCE_GAMEPAD)) &&
+            (keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                    keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                    keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) &&
+            device?.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC
 }
 
 fun InputDevice?.isGamepadDevice(): Boolean {
@@ -464,6 +468,6 @@ fun InputDevice?.isGamepadDevice(): Boolean {
 
 fun MotionEvent.findTriggeredAxis(): Int? {
     return supportedAxis.find { axis ->
-        getAxisValue(axis) >= 0.85
+        kotlin.math.abs(getAxisValue(axis)) >= 0.6f
     }
 }
