@@ -342,8 +342,31 @@ abstract class Launcher(
 
         //Add automatically generated args
         val ramAllocationString = ramAllocation.toString()
-        args.add("-Xms${ramAllocationString}M")
+        val initialRam = minOf(512, ramAllocation)
+        args.add("-Xms${initialRam}M")
         args.add("-Xmx${ramAllocationString}M")
+
+        // Low-RAM GC optimization: release unused heap back to Android & deduplicate strings
+        val hasCustomGc = args.any { it.startsWith("-XX:+Use") && it.endsWith("GC") }
+        if (!hasCustomGc) {
+            val lowRamFlags = listOf(
+                "-XX:+UseG1GC",
+                "-XX:+UseStringDeduplication",
+                "-XX:MinHeapFreeRatio=15",
+                "-XX:MaxHeapFreeRatio=30",
+                "-XX:+UnlockExperimentalVMOptions",
+                "-XX:G1NewSizePercent=20",
+                "-XX:G1ReservePercent=15",
+                "-XX:MaxGCPauseMillis=50",
+                "-XX:G1HeapRegionSize=4M"
+            )
+            lowRamFlags.forEach { flag ->
+                val key = flag.substringBefore('=')
+                if (args.none { it.startsWith(key) }) {
+                    args.add(flag)
+                }
+            }
+        }
 
         args.add("-Dorg.lwjgl.openal.libname=${PathManager.DIR_NATIVE_LIB}/libopenal.so")
 
