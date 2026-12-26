@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.movtery.inputmap.keycodes.ControlEventKeycode
+import com.movtery.layer_controller.RadialMenuBridge
 import com.movtery.layer_controller.event.ClickEvent
 import com.movtery.zalithlauncher.game.keycodes.mapToControlEvent
 import com.movtery.zalithlauncher.game.sdl.SdlBridge
@@ -253,6 +254,9 @@ fun GamepadKeyListener(
         listener = { event ->
             when (event) {
                 is GamepadViewModel.Event.Button -> {
+                    if (RadialMenuBridge.onControllerButton(event.code, event.pressed)) {
+                        return@GamepadEventListener
+                    }
                     if (!event.pressed) {
                         //松开时使用之前记录的按下事件
                         lastPressKey[event.code]?.let { lastEvents ->
@@ -296,6 +300,7 @@ fun GamepadKeyListener(
 
             lastPressKey.clear()
             lastPressDpad.clear()
+            RadialMenuBridge.clearHeld()
         }
     )
 }
@@ -319,6 +324,10 @@ fun GamepadStickCameraListener(
         gamepadViewModel = gamepadViewModel,
         listener = { event ->
             if (event is GamepadViewModel.Event.StickOffset) {
+                if (RadialMenuBridge.isMenuOpen.value) {
+                    RadialMenuBridge.onControllerStick(event.offset.x, event.offset.y)
+                    return@GamepadEventListener
+                }
                 if (currentIsGrabbing) {
                     val cameraStick = when (joystickControlMode) {
                         JoystickMode.RightMovement -> JoystickType.Left
@@ -389,6 +398,10 @@ fun GamepadStickMovementListener(
         gamepadViewModel = gamepadViewModel,
         listener = { event ->
             if (event is GamepadViewModel.Event.StickDirection) {
+                if (RadialMenuBridge.isMenuOpen.value) {
+                    clearPressedEvent()
+                    return@GamepadEventListener
+                }
                 if (!currentIsGrabbing) {
                     clearPressedEvent()
                     return@GamepadEventListener
