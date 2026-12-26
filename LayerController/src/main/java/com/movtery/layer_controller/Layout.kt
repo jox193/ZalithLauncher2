@@ -49,12 +49,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.movtery.layer_controller.data.HideLayerWhen
 import com.movtery.layer_controller.data.VisibilityType
 import android.content.Context
+import android.view.KeyEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -64,20 +66,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -99,6 +103,7 @@ import androidx.compose.ui.window.Dialog
 import com.movtery.layer_controller.event.ClickEvent
 import com.movtery.layer_controller.event.EventHandler
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -476,42 +481,163 @@ private fun checkVisibility(
     }
 }
 
+data class RadialTriggerSpec(
+    val menuIndex: Int,
+    val primaryCode: Int,
+    val secondaryCode: Int
+)
+
+/**
+ * Shared bridge connecting physical gamepad input (GamepadEvents.kt)
+ * to multiple customizable Radial Menus inside LayerController.
+ * Supports:
+ * - Multiple independent radial menus (up to 4)
+ * - Single-button OR 2-button Combo hold-to-open triggers (e.g. L1+R1)
+ * - Analog stick aiming + release-to-execute
+ */
+object RadialMenuBridge {
+    val isMenuOpen = MutableStateFlow(false)
+    val triggers = MutableStateFlow<List<RadialTriggerSpec>>(
+        listOf(RadialTriggerSpec(0, KeyEvent.KEYCODE_BUTTON_THUMBR, KeyEvent.KEYCODE_UNKNOWN))
+    )
+    val stickAngleDeg = MutableStateFlow<Float?>(null)
+    val openMenuTick = MutableStateFlow(0L to -1)
+    val releaseConfirmTick = MutableStateFlow(0L)
+    val cancelTick = MutableStateFlow(0L)
+
+    private val heldButtons = mutableSetOf<Int>()
+    @Volatile
+    private var activeMenuIndex: Int = -1
+
+    fun onControllerButton(code: Int, pressed: Boolean): Boolean {
+        if (pressed) {
+            heldButtons.add(code)
+        } else {
+            heldButtons.remove(code)
+        }
+
+        if (isMenuOpen.value && code == KeyEvent.KEYCODE_BUTTON_B) {
+            if (pressed) {
+                activeMenuIndex = -1
+                cancelTick.value += 1L
+            }
+            return true
+        }
+
+        val currentTriggers = triggers.value
+        if (pressed) {
+            // Prefer 2-button combos over single-button triggers when both buttons are held
+            val comboMatch = currentTriggers.firstOrNull { spec ->
+                spec.primaryCode != KeyEvent.KEYCODE_UNKNOWN &&
+                    spec.secondaryCode != KeyEvent.KEYCODE_UNKNOWN &&
+                    spec.primaryCode in heldButtons &&
+                    spec.secondaryCode in heldButtons
+            }
+            val singleMatch = if (comboMatch == null) {
+                currentTriggers.firstOrNull { spec ->
+                    spec.primaryCode != KeyEvent.KEYCODE_UNKNOWN &&
+                        spec.secondaryCode == KeyEvent.KEYCODE_UNKNOWN &&
+                        spec.primaryCode == code
+                }
+            } else null
+
+            val matched = comboMatch ?: singleMatch
+            if (matched != null) {
+                activeMenuIndex = matched.menuIndex
+                openMenuTick.value = (openMenuTick.value.first + 1L) to matched.menuIndex
+                return true
+            }
+        } else if (activeMenuIndex >= 0) {
+            val activeSpec = currentTriggers.firstOrNull { it.menuIndex == activeMenuIndex }
+            if (activeSpec != null && (code == activeSpec.primaryCode || code == activeSpec.secondaryCode)) {
+                activeMenuIndex = -1
+                releaseConfirmTick.value += 1L
+                return true
+            }
+        }
+
+        return false
+    }
+
+    fun onControllerStick(x: Float, y: Float): Boolean {
+        if (!isMenuOpen.value) return false
+        val mag = hypot(x, y)
+        if (mag > 0.2f) {
+            var angle = Math.toDegrees(atan2(y.toDouble(), x.toDouble())).toFloat() + 90f
+            if (angle < 0f) angle += 360f
+            stickAngleDeg.value = angle
+        }
+        return true
+    }
+
+    fun clearHeld() {
+        heldButtons.clear()
+        activeMenuIndex = -1
+    }
+}
+
 private const val RADIAL_PREFS_NAME = "controlforge_radial_prefs"
-private const val RADIAL_KEY_ITEMS = "items_json"
+private const val RADIAL_KEY_MENUS = "menus_v3_json"
 private const val RADIAL_KEY_VISIBLE = "trigger_visible"
 private const val RADIAL_KEY_POS_X = "trigger_x"
 private const val RADIAL_KEY_POS_Y = "trigger_y"
 
 private data class RadialActionItem(
     val label: String,
-    val key: String
+    val keys: List<String>
+)
+
+private data class RadialMenuProfile(
+    val name: String,
+    val primaryButton: Int,
+    val secondaryButton: Int,
+    val scale: Float,
+    val items: List<RadialActionItem>
 )
 
 private val defaultRadialActions = listOf(
-    RadialActionItem("E", "GLFW_KEY_E"),
-    RadialActionItem("ESC", "GLFW_KEY_ESCAPE"),
-    RadialActionItem("F5", "GLFW_KEY_F5"),
-    RadialActionItem("F3", "GLFW_KEY_F3"),
-    RadialActionItem("Q", "GLFW_KEY_Q"),
-    RadialActionItem("T", "GLFW_KEY_T"),
-    RadialActionItem("F", "GLFW_KEY_F"),
-    RadialActionItem("TAB", "GLFW_KEY_TAB")
+    RadialActionItem("Inventory", listOf("GLFW_KEY_E")),
+    RadialActionItem("Menu", listOf("GLFW_KEY_ESCAPE")),
+    RadialActionItem("Camera", listOf("GLFW_KEY_F5")),
+    RadialActionItem("Debug", listOf("GLFW_KEY_F3")),
+    RadialActionItem("Drop", listOf("GLFW_KEY_Q")),
+    RadialActionItem("Chat", listOf("GLFW_KEY_T")),
+    RadialActionItem("Offhand", listOf("GLFW_KEY_F")),
+    RadialActionItem("Players", listOf("GLFW_KEY_TAB"))
 )
 
+private fun defaultRadialProfiles(): List<RadialMenuProfile> = listOf(
+    RadialMenuProfile(
+        name = "Main",
+        primaryButton = KeyEvent.KEYCODE_BUTTON_THUMBR,
+        secondaryButton = KeyEvent.KEYCODE_UNKNOWN,
+        scale = 1.0f,
+        items = defaultRadialActions
+    )
+)
+
+private val selectableControllerTriggers: List<Pair<String, Int>> = listOf(
+    "None" to KeyEvent.KEYCODE_UNKNOWN,
+    "R3" to KeyEvent.KEYCODE_BUTTON_THUMBR,
+    "L3" to KeyEvent.KEYCODE_BUTTON_THUMBL,
+    "Select" to KeyEvent.KEYCODE_BUTTON_SELECT,
+    "Start" to KeyEvent.KEYCODE_BUTTON_START,
+    "L1" to KeyEvent.KEYCODE_BUTTON_L1,
+    "R1" to KeyEvent.KEYCODE_BUTTON_R1,
+    "Y" to KeyEvent.KEYCODE_BUTTON_Y,
+    "X" to KeyEvent.KEYCODE_BUTTON_X,
+    "B" to KeyEvent.KEYCODE_BUTTON_B,
+    "A" to KeyEvent.KEYCODE_BUTTON_A
+)
+
+private fun controllerButtonName(code: Int): String {
+    return selectableControllerTriggers.firstOrNull { it.second == code }?.first ?: "None"
+}
+
 private val selectableRadialKeys: List<Pair<String, String>> = buildList {
-    // Letters A-Z
-    for (c in 'A'..'Z') {
-        add(c.toString() to "GLFW_KEY_$c")
-    }
-    // Digits 0-9
-    for (d in '0'..'9') {
-        add(d.toString() to "GLFW_KEY_$d")
-    }
-    // Function keys F1-F12
-    for (i in 1..12) {
-        add("F$i" to "GLFW_KEY_F$i")
-    }
-    // Common control keys
+    for (c in 'A'..'Z') add(c.toString() to "GLFW_KEY_$c")
+    for (d in '0'..'9') add(d.toString() to "GLFW_KEY_$d")
+    for (i in 1..12) add("F$i" to "GLFW_KEY_F$i")
     add("ESC" to "GLFW_KEY_ESCAPE")
     add("TAB" to "GLFW_KEY_TAB")
     add("SPACE" to "GLFW_KEY_SPACE")
@@ -529,43 +655,85 @@ private val selectableRadialKeys: List<Pair<String, String>> = buildList {
     add("MMB" to "GLFW_MOUSE_BUTTON_MIDDLE")
 }
 
-private fun loadRadialItems(context: Context): List<RadialActionItem> {
-    val prefs = context.getSharedPreferences(RADIAL_PREFS_NAME, Context.MODE_PRIVATE)
-    val raw = prefs.getString(RADIAL_KEY_ITEMS, null) ?: return defaultRadialActions
-    return runCatching {
-        val array = JSONArray(raw)
-        val result = mutableListOf<RadialActionItem>()
-        for (i in 0 until array.length()) {
-            val obj = array.getJSONObject(i)
-            val label = obj.optString("label").takeIf { it.isNotBlank() } ?: continue
-            val key = obj.optString("key").takeIf { it.isNotBlank() } ?: continue
-            result.add(RadialActionItem(label, key))
-        }
-        if (result.isEmpty()) defaultRadialActions else result
-    }.getOrDefault(defaultRadialActions)
-}
-
-private fun saveRadialItems(context: Context, items: List<RadialActionItem>) {
-    val prefs = context.getSharedPreferences(RADIAL_PREFS_NAME, Context.MODE_PRIVATE)
-    val array = JSONArray()
-    items.forEach { item ->
-        array.put(JSONObject().apply {
-            put("label", item.label)
-            put("key", item.key)
-        })
-    }
-    prefs.edit().putString(RADIAL_KEY_ITEMS, array.toString()).apply()
-}
-
 private fun keyShortName(key: String): String {
     return selectableRadialKeys.firstOrNull { it.second == key }?.first
         ?: key.removePrefix("GLFW_KEY_").removePrefix("GLFW_MOUSE_BUTTON_")
 }
 
-/**
- * Floating draggable button with long-press / tap customizable Radial Menu
- * Supports adding/removing/renaming slots and picking any key (A-Z, 0-9, F1-F12, etc.)
- */
+private fun keysComboLabel(keys: List<String>): String {
+    return if (keys.isEmpty()) "None" else keys.joinToString("+") { keyShortName(it) }
+}
+
+private fun loadRadialProfiles(context: Context): List<RadialMenuProfile> {
+    val prefs = context.getSharedPreferences(RADIAL_PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(RADIAL_KEY_MENUS, null) ?: return defaultRadialProfiles()
+    return runCatching {
+        val arr = JSONArray(raw)
+        val result = mutableListOf<RadialMenuProfile>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val name = obj.optString("name", "Menu ${i + 1}").ifBlank { "Menu ${i + 1}" }
+            val pBtn = obj.optInt("primary", KeyEvent.KEYCODE_BUTTON_THUMBR)
+            val sBtn = obj.optInt("secondary", KeyEvent.KEYCODE_UNKNOWN)
+            val scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.75f, 1.6f)
+            val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+            val items = mutableListOf<RadialActionItem>()
+            for (j in 0 until itemsArr.length()) {
+                val itObj = itemsArr.getJSONObject(j)
+                val label = itObj.optString("label").takeIf { it.isNotBlank() } ?: continue
+                val keysArr = itObj.optJSONArray("keys")
+                val keys = mutableListOf<String>()
+                if (keysArr != null) {
+                    for (k in 0 until keysArr.length()) {
+                        val kv = keysArr.optString(k)
+                        if (kv.isNotBlank()) keys.add(kv)
+                    }
+                } else {
+                    val single = itObj.optString("key")
+                    if (single.isNotBlank()) keys.add(single)
+                }
+                if (keys.isNotEmpty()) {
+                    items.add(RadialActionItem(label, keys.take(3)))
+                }
+            }
+            if (items.isNotEmpty()) {
+                result.add(RadialMenuProfile(name, pBtn, sBtn, scale, items))
+            }
+        }
+        if (result.isEmpty()) defaultRadialProfiles() else result
+    }.getOrDefault(defaultRadialProfiles())
+}
+
+private fun saveRadialProfiles(context: Context, profiles: List<RadialMenuProfile>) {
+    val prefs = context.getSharedPreferences(RADIAL_PREFS_NAME, Context.MODE_PRIVATE)
+    val arr = JSONArray()
+    profiles.forEach { profile ->
+        val itemsArr = JSONArray()
+        profile.items.forEach { item ->
+            val keysArr = JSONArray()
+            item.keys.take(3).forEach { keysArr.put(it) }
+            itemsArr.put(JSONObject().apply {
+                put("label", item.label)
+                put("keys", keysArr)
+            })
+        }
+        arr.put(JSONObject().apply {
+            put("name", profile.name)
+            put("primary", profile.primaryButton)
+            put("secondary", profile.secondaryButton)
+            put("scale", profile.scale.toDouble())
+            put("items", itemsArr)
+        })
+    }
+    prefs.edit().putString(RADIAL_KEY_MENUS, arr.toString()).apply()
+}
+
+private fun syncBridgeTriggers(profiles: List<RadialMenuProfile>) {
+    RadialMenuBridge.triggers.value = profiles.mapIndexed { idx, p ->
+        RadialTriggerSpec(idx, p.primaryButton, p.secondaryButton)
+    }
+}
+
 @Composable
 private fun RadialMenuOverlay(
     eventHandler: EventHandler,
@@ -578,18 +746,32 @@ private fun RadialMenuOverlay(
         context.getSharedPreferences(RADIAL_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    val items = remember(context) {
-        mutableStateListOf<RadialActionItem>().apply {
-            addAll(loadRadialItems(context))
+    val profiles = remember(context) {
+        mutableStateListOf<RadialMenuProfile>().apply {
+            addAll(loadRadialProfiles(context))
+            syncBridgeTriggers(this)
         }
     }
 
     var triggerVisible by remember {
         mutableStateOf(prefs.getBoolean(RADIAL_KEY_VISIBLE, true))
     }
+    var activeProfileIndex by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
+    var openedByHold by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var selectedIndex by remember { mutableIntStateOf(-1) }
+
+    val safeProfileIndex = activeProfileIndex.coerceIn(0, (profiles.size - 1).coerceAtLeast(0))
+    val currentProfile = profiles.getOrNull(safeProfileIndex) ?: defaultRadialProfiles().first()
+
+    LaunchedEffect(menuOpen) {
+        RadialMenuBridge.isMenuOpen.value = menuOpen
+        if (!menuOpen) {
+            RadialMenuBridge.stickAngleDeg.value = null
+            openedByHold = false
+        }
+    }
 
     val triggerSizePx = with(density) { 46.dp.toPx() }
     val defaultX = (screenSize.width - triggerSizePx - with(density) { 18.dp.toPx() }).coerceAtLeast(0f)
@@ -610,16 +792,69 @@ private fun RadialMenuOverlay(
         )
     }
 
-    fun fireKey(key: String) {
-        val clickEvent = listOf(ClickEvent(type = ClickEvent.Type.Key, key = key))
+    fun fireKeys(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val events = keys.map { ClickEvent(type = ClickEvent.Type.Key, key = it) }
         scope.launch {
-            eventHandler.onKeyPressed(clickEvent, true)
-            delay(60L)
-            eventHandler.onKeyPressed(clickEvent, false)
+            events.forEach { eventHandler.onKeyPressed(listOf(it), true) }
+            delay(65L)
+            events.reversed().forEach { eventHandler.onKeyPressed(listOf(it), false) }
         }
     }
 
-    // Floating trigger button (can be toggled off from quick settings)
+    // Hold controller button (single or 2-button combo) -> open matching Radial Menu
+    LaunchedEffect(Unit) {
+        var lastTick = RadialMenuBridge.openMenuTick.value.first
+        RadialMenuBridge.openMenuTick.collect { (tick, menuIdx) ->
+            if (tick != lastTick) {
+                lastTick = tick
+                if (!settingsOpen && menuIdx in profiles.indices) {
+                    activeProfileIndex = menuIdx
+                    openedByHold = true
+                    menuOpen = true
+                    selectedIndex = -1
+                }
+            }
+        }
+    }
+    // Release controller button -> execute highlighted shortcut & close
+    LaunchedEffect(Unit) {
+        var lastRelease = RadialMenuBridge.releaseConfirmTick.value
+        RadialMenuBridge.releaseConfirmTick.collect { tick ->
+            if (tick != lastRelease) {
+                lastRelease = tick
+                if (menuOpen && openedByHold) {
+                    val items = profiles.getOrNull(activeProfileIndex.coerceIn(0, profiles.lastIndex))?.items
+                    if (items != null && selectedIndex in items.indices) {
+                        fireKeys(items[selectedIndex].keys)
+                    }
+                    menuOpen = false
+                    selectedIndex = -1
+                }
+            }
+        }
+    }
+    // B button cancels cleanly
+    LaunchedEffect(Unit) {
+        var lastCancel = RadialMenuBridge.cancelTick.value
+        RadialMenuBridge.cancelTick.collect { tick ->
+            if (tick != lastCancel) {
+                lastCancel = tick
+                menuOpen = false
+                selectedIndex = -1
+            }
+        }
+    }
+    // Analog stick highlights the slice under the stick direction
+    LaunchedEffect(safeProfileIndex, currentProfile.items.size) {
+        RadialMenuBridge.stickAngleDeg.collect { angle ->
+            if (menuOpen && angle != null && currentProfile.items.isNotEmpty()) {
+                val sweep = 360f / currentProfile.items.size
+                selectedIndex = (angle / sweep).toInt().coerceIn(0, currentProfile.items.lastIndex)
+            }
+        }
+    }
+
     if (triggerVisible) {
         Box(
             modifier = Modifier
@@ -631,10 +866,12 @@ private fun RadialMenuOverlay(
                 .pointerInput(screenSize) {
                     detectTapGestures(
                         onTap = {
+                            openedByHold = false
                             menuOpen = !menuOpen
                             selectedIndex = -1
                         },
                         onLongPress = {
+                            openedByHold = false
                             menuOpen = true
                             selectedIndex = -1
                         },
@@ -670,10 +907,14 @@ private fun RadialMenuOverlay(
             )
         }
     } else {
-        // Tiny discreet edge dot so the user can always reopen quick settings to show R again
         Box(
             modifier = Modifier
-                .offset { IntOffset((screenSize.width - with(density) { 26.dp.toPx() }).roundToInt().coerceAtLeast(0), with(density) { 12.dp.toPx() }.roundToInt()) }
+                .offset {
+                    IntOffset(
+                        (screenSize.width - with(density) { 26.dp.toPx() }).roundToInt().coerceAtLeast(0),
+                        with(density) { 12.dp.toPx() }.roundToInt()
+                    )
+                }
                 .size(22.dp)
                 .clip(CircleShape)
                 .background(Color(0x441A1F2E))
@@ -690,9 +931,11 @@ private fun RadialMenuOverlay(
         }
     }
 
-    if (menuOpen && items.isNotEmpty()) {
-        val radiusDp = 118.dp
-        val innerRadiusDp = 42.dp
+    if (menuOpen && currentProfile.items.isNotEmpty()) {
+        val items = currentProfile.items
+        val radialScale = currentProfile.scale
+        val radiusDp = 122.dp * radialScale
+        val innerRadiusDp = 42.dp * radialScale
         val diameterDp = radiusDp * 2
 
         Box(
@@ -707,131 +950,169 @@ private fun RadialMenuOverlay(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(diameterDp)
-                    .pointerInput(items.toList()) {
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
-                        val innerPx = innerRadiusDp.toPx()
-                        val outerPx = radiusDp.toPx()
-                        val sweepDeg = 360f / items.size
-
-                        detectTapGestures { tapOffset ->
-                            val dx = tapOffset.x - cx
-                            val dy = tapOffset.y - cy
-                            val dist = hypot(dx, dy)
-                            if (dist < innerPx) {
-                                // Center button opens quick customization settings!
-                                menuOpen = false
-                                settingsOpen = true
-                                return@detectTapGestures
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Quick profile switcher when user has multiple menus
+                if (profiles.size > 1) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xCC111520))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        profiles.forEachIndexed { idx, prof ->
+                            val isAct = idx == safeProfileIndex
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isAct) Color(0xFF3B82F6) else Color.Transparent)
+                                    .clickable {
+                                        activeProfileIndex = idx
+                                        selectedIndex = -1
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = prof.name,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            if (dist > outerPx) {
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(diameterDp)
+                        .pointerInput(items, radialScale) {
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val innerPx = innerRadiusDp.toPx()
+                            val outerPx = radiusDp.toPx()
+                            val sweepDeg = 360f / items.size
+
+                            detectTapGestures { tapOffset ->
+                                val dx = tapOffset.x - cx
+                                val dy = tapOffset.y - cy
+                                val dist = hypot(dx, dy)
+                                if (dist < innerPx) {
+                                    menuOpen = false
+                                    settingsOpen = true
+                                    return@detectTapGestures
+                                }
+                                if (dist > outerPx) {
+                                    menuOpen = false
+                                    selectedIndex = -1
+                                    return@detectTapGestures
+                                }
+                                var angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
+                                if (angle < 0f) angle += 360f
+                                val idx = (angle / sweepDeg).toInt().coerceIn(0, items.lastIndex)
+                                fireKeys(items[idx].keys)
                                 menuOpen = false
                                 selectedIndex = -1
-                                return@detectTapGestures
                             }
-                            var angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
-                            if (angle < 0f) angle += 360f
-                            val idx = (angle / sweepDeg).toInt().coerceIn(0, items.lastIndex)
-                            selectedIndex = idx
-                            fireKey(items[idx].key)
-                            menuOpen = false
-                            selectedIndex = -1
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val sweep = 360f / items.size
-                    val outerRadius = size.minDimension / 2f
-                    val arcSize = Size(outerRadius * 2f, outerRadius * 2f)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val sweep = 360f / items.size
+                        val outerRadius = size.minDimension / 2f
+                        val arcSize = Size(outerRadius * 2f, outerRadius * 2f)
 
-                    items.forEachIndexed { index, _ ->
-                        val startAngle = -90f + index * sweep
-                        val sliceColor = if (index == selectedIndex) {
-                            Color(0xDD3B82F6)
-                        } else {
-                            Color(0xCC1E2433)
+                        items.forEachIndexed { index, _ ->
+                            val startAngle = -90f + index * sweep
+                            val isSelected = index == selectedIndex
+                            val sliceColor = if (isSelected) Color(0xEE3B82F6) else Color(0xCC1E2433)
+                            drawArc(
+                                color = sliceColor,
+                                startAngle = startAngle,
+                                sweepAngle = sweep,
+                                useCenter = true,
+                                size = arcSize
+                            )
+                            drawArc(
+                                color = if (isSelected) Color.White else Color(0x66FFFFFF),
+                                startAngle = startAngle,
+                                sweepAngle = sweep,
+                                useCenter = true,
+                                size = arcSize,
+                                style = Stroke(width = if (isSelected) 3.dp.toPx() else 2.dp.toPx())
+                            )
                         }
-                        drawArc(
-                            color = sliceColor,
-                            startAngle = startAngle,
-                            sweepAngle = sweep,
-                            useCenter = true,
-                            size = arcSize
+
+                        drawCircle(
+                            color = Color(0xEE111520),
+                            radius = innerRadiusDp.toPx(),
+                            center = Offset(size.width / 2f, size.height / 2f)
                         )
-                        drawArc(
-                            color = Color(0x66FFFFFF),
-                            startAngle = startAngle,
-                            sweepAngle = sweep,
-                            useCenter = true,
-                            size = arcSize,
-                            style = Stroke(width = 2.dp.toPx())
+                        drawCircle(
+                            color = Color(0xCCFFFFFF),
+                            radius = innerRadiusDp.toPx(),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            style = Stroke(width = 1.5.dp.toPx())
                         )
                     }
 
-                    drawCircle(
-                        color = Color(0xEE111520),
-                        radius = innerRadiusDp.toPx(),
-                        center = Offset(size.width / 2f, size.height / 2f)
-                    )
-                    drawCircle(
-                        color = Color(0xAAFFFFFF),
-                        radius = innerRadiusDp.toPx(),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-                }
+                    val labelRadiusPx = with(density) { ((radiusDp + innerRadiusDp) / 2f).toPx() }
+                    items.forEachIndexed { index, item ->
+                        val angleRad = ((-90f + (index + 0.5f) * (360f / items.size)) * PI / 180.0)
+                        val offsetX = (cos(angleRad) * labelRadiusPx).roundToInt()
+                        val offsetY = (sin(angleRad) * labelRadiusPx).roundToInt()
+                        Text(
+                            text = item.label,
+                            color = Color.White,
+                            fontSize = ((if (index == selectedIndex) 13.5f else 11.5f) * radialScale).sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.offset { IntOffset(offsetX, offsetY) }
+                        )
+                    }
 
-                // Labels placed inside each radial slice
-                val labelRadiusPx = with(density) { ((radiusDp + innerRadiusDp) / 2f).toPx() }
-                items.forEachIndexed { index, item ->
-                    val angleRad = ((-90f + (index + 0.5f) * (360f / items.size)) * PI / 180.0)
-                    val offsetX = (cos(angleRad) * labelRadiusPx).roundToInt()
-                    val offsetY = (sin(angleRad) * labelRadiusPx).roundToInt()
                     Text(
-                        text = item.label,
+                        text = if (selectedIndex in items.indices) items[selectedIndex].label else "⚙",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = if (selectedIndex in items.indices) (12f * radialScale).sp else (20f * radialScale).sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.offset { IntOffset(offsetX, offsetY) }
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                // Center button opens Quick Settings
-                Text(
-                    text = "⚙",
-                    color = Color.White,
-                    fontSize = 18.sp
-                )
             }
         }
     }
 
     if (settingsOpen) {
         RadialSettingsDialog(
-            items = items,
+            profiles = profiles,
             triggerVisible = triggerVisible,
             onToggleVisible = { visible ->
                 triggerVisible = visible
                 prefs.edit().putBoolean(RADIAL_KEY_VISIBLE, visible).apply()
             },
-            onSave = { updated ->
-                items.clear()
-                items.addAll(updated)
-                saveRadialItems(context, updated)
+            onSaveAll = { updated ->
+                profiles.clear()
+                profiles.addAll(updated)
+                if (activeProfileIndex !in profiles.indices) activeProfileIndex = 0
+                saveRadialProfiles(context, updated)
+                syncBridgeTriggers(updated)
             },
-            onReset = {
-                items.clear()
-                items.addAll(defaultRadialActions)
-                saveRadialItems(context, defaultRadialActions)
+            onResetAll = {
+                val defaults = defaultRadialProfiles()
+                profiles.clear()
+                profiles.addAll(defaults)
+                activeProfileIndex = 0
                 triggerVisible = true
                 prefs.edit().putBoolean(RADIAL_KEY_VISIBLE, true).apply()
+                saveRadialProfiles(context, defaults)
+                syncBridgeTriggers(defaults)
             },
             onDismiss = { settingsOpen = false }
         )
@@ -840,33 +1121,42 @@ private fun RadialMenuOverlay(
 
 @Composable
 private fun RadialSettingsDialog(
-    items: List<RadialActionItem>,
+    profiles: List<RadialMenuProfile>,
     triggerVisible: Boolean,
     onToggleVisible: (Boolean) -> Unit,
-    onSave: (List<RadialActionItem>) -> Unit,
-    onReset: () -> Unit,
+    onSaveAll: (List<RadialMenuProfile>) -> Unit,
+    onResetAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val draft = remember(items) {
-        mutableStateListOf<RadialActionItem>().apply { addAll(items) }
+    val draftProfiles = remember(profiles) {
+        mutableStateListOf<RadialMenuProfile>().apply { addAll(profiles) }
     }
-    var pickingKeyForIndex by remember { mutableIntStateOf(-1) }
+    var editIdx by remember { mutableIntStateOf(0) }
+    val safeIdx = editIdx.coerceIn(0, (draftProfiles.size - 1).coerceAtLeast(0))
+    val current = draftProfiles[safeIdx]
+
+    var pickingControllerSlot by remember { mutableIntStateOf(0) } // 1 = primary, 2 = secondary
+    var pickingKeysForItem by remember { mutableIntStateOf(-1) }
+
+    fun updateCurrent(transform: (RadialMenuProfile) -> RadialMenuProfile) {
+        draftProfiles[safeIdx] = transform(draftProfiles[safeIdx])
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp),
+                .heightIn(max = 580.dp),
             shape = RoundedCornerShape(18.dp),
             color = Color(0xFF1A1F2E),
             contentColor = Color.White
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Radial Menu Settings",
+                    text = "Radial Menus Settings",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -877,24 +1167,132 @@ private fun RadialSettingsDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "Show R Button on Screen",
-                        fontSize = 13.sp,
-                        color = Color(0xFFE5E7EB)
+                    Text("Show R Button on Screen", fontSize = 12.sp, color = Color(0xFFE5E7EB))
+                    Switch(checked = triggerVisible, onCheckedChange = onToggleVisible)
+                }
+
+                // Tabs to switch / add / delete independent Radial Menus
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    draftProfiles.forEachIndexed { idx, prof ->
+                        val active = idx == safeIdx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF3B82F6) else Color(0xFF2B3245))
+                                .clickable { editIdx = idx }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = prof.name,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (draftProfiles.size < 4) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF374151))
+                                .clickable {
+                                    val newNum = draftProfiles.size + 1
+                                    draftProfiles.add(
+                                        RadialMenuProfile(
+                                            name = "Menu $newNum",
+                                            primaryButton = KeyEvent.KEYCODE_BUTTON_THUMBL,
+                                            secondaryButton = KeyEvent.KEYCODE_UNKNOWN,
+                                            scale = 1.0f,
+                                            items = listOf(
+                                                RadialActionItem("Action 1", listOf("GLFW_KEY_1")),
+                                                RadialActionItem("Action 2", listOf("GLFW_KEY_2")),
+                                                RadialActionItem("Action 3", listOf("GLFW_KEY_3")),
+                                                RadialActionItem("Action 4", listOf("GLFW_KEY_4"))
+                                            )
+                                        )
+                                    )
+                                    editIdx = draftProfiles.lastIndex
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("+ Menu", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                // Menu name & delete button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = current.name,
+                        onValueChange = { newName -> updateCurrent { it.copy(name = newName.take(12)) } },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Menu Name", fontSize = 10.sp) }
                     )
-                    Switch(
-                        checked = triggerVisible,
-                        onCheckedChange = onToggleVisible
+                    if (draftProfiles.size > 1) {
+                        OutlinedButton(onClick = {
+                            draftProfiles.removeAt(safeIdx)
+                            editIdx = (safeIdx - 1).coerceAtLeast(0)
+                        }) {
+                            Text("Del", color = Color(0xFFF87171), fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                // Controller hold trigger: Button 1 + optional Button 2 (Combo!)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Hold:", fontSize = 12.sp, color = Color(0xFFE5E7EB))
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { pickingControllerSlot = 1 }
+                    ) {
+                        Text(controllerButtonName(current.primaryButton), color = Color.White, fontSize = 12.sp)
+                    }
+                    Text("+", fontSize = 14.sp, color = Color(0xFF9CA3AF))
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { pickingControllerSlot = 2 }
+                    ) {
+                        Text(controllerButtonName(current.secondaryButton), color = Color.White, fontSize = 12.sp)
+                    }
+                }
+
+                // Size slider
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Radial Size: ${(current.scale * 100).roundToInt()}%",
+                        fontSize = 12.sp,
+                        color = Color(0xFFD1D5DB)
+                    )
+                    Slider(
+                        value = current.scale,
+                        onValueChange = { s -> updateCurrent { it.copy(scale = s.coerceIn(0.75f, 1.6f)) } },
+                        valueRange = 0.75f..1.6f
                     )
                 }
 
+                // Shortcuts list (each supports custom Display Name + up to 3 keys combo!)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(draft) { index, item ->
+                    itemsIndexed(current.items) { idx, item ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -903,25 +1301,28 @@ private fun RadialSettingsDialog(
                             OutlinedTextField(
                                 value = item.label,
                                 onValueChange = { newLabel ->
-                                    draft[index] = item.copy(label = newLabel.take(8))
+                                    val next = current.items.toMutableList()
+                                    next[idx] = item.copy(label = newLabel.take(14))
+                                    updateCurrent { it.copy(items = next) }
                                 },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
-                                placeholder = { Text("Name", fontSize = 12.sp) }
+                                label = { Text("Display Name", fontSize = 10.sp) }
                             )
-                            OutlinedButton(
-                                onClick = { pickingKeyForIndex = index }
-                            ) {
+                            OutlinedButton(onClick = { pickingKeysForItem = idx }) {
                                 Text(
-                                    text = keyShortName(item.key),
+                                    text = keysComboLabel(item.keys),
                                     color = Color.White,
-                                    fontSize = 12.sp
+                                    fontSize = 11.sp,
+                                    maxLines = 1
                                 )
                             }
-                            if (draft.size > 1) {
-                                OutlinedButton(
-                                    onClick = { draft.removeAt(index) }
-                                ) {
+                            if (current.items.size > 1) {
+                                OutlinedButton(onClick = {
+                                    val next = current.items.toMutableList()
+                                    next.removeAt(idx)
+                                    updateCurrent { it.copy(items = next) }
+                                }) {
                                     Text("X", color = Color(0xFFF87171), fontSize = 12.sp)
                                 }
                             }
@@ -929,12 +1330,15 @@ private fun RadialSettingsDialog(
                     }
                 }
 
-                if (draft.size < 12) {
+                if (current.items.size < 12) {
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { draft.add(RadialActionItem("A", "GLFW_KEY_A")) }
+                        onClick = {
+                            val next = current.items + RadialActionItem("Custom", listOf("GLFW_KEY_A"))
+                            updateCurrent { it.copy(items = next) }
+                        }
                     ) {
-                        Text("+ Add Shortcut", color = Color.White, fontSize = 13.sp)
+                        Text("+ Add Shortcut", color = Color.White, fontSize = 12.sp)
                     }
                 }
 
@@ -947,9 +1351,10 @@ private fun RadialSettingsDialog(
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            onReset()
-                            draft.clear()
-                            draft.addAll(defaultRadialActions)
+                            onResetAll()
+                            draftProfiles.clear()
+                            draftProfiles.addAll(defaultRadialProfiles())
+                            editIdx = 0
                         }
                     ) {
                         Text("Reset", color = Color.White, fontSize = 12.sp)
@@ -963,10 +1368,7 @@ private fun RadialSettingsDialog(
                     Button(
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            val clean = draft.filter { it.label.isNotBlank() }
-                            if (clean.isNotEmpty()) {
-                                onSave(clean)
-                            }
+                            onSaveAll(draftProfiles.toList())
                             onDismiss()
                         }
                     ) {
@@ -977,12 +1379,13 @@ private fun RadialSettingsDialog(
         }
     }
 
-    if (pickingKeyForIndex in draft.indices) {
-        Dialog(onDismissRequest = { pickingKeyForIndex = -1 }) {
+    if (pickingControllerSlot == 1 || pickingControllerSlot == 2) {
+        val currentCode = if (pickingControllerSlot == 1) current.primaryButton else current.secondaryButton
+        Dialog(onDismissRequest = { pickingControllerSlot = 0 }) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
+                    .heightIn(max = 360.dp),
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xFF1A1F2E),
                 contentColor = Color.White
@@ -992,8 +1395,71 @@ private fun RadialSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Pick Key",
-                        fontSize = 16.sp,
+                        text = if (pickingControllerSlot == 1) "Pick Primary Hold Button" else "Pick 2nd Combo Button (Optional)",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(selectableControllerTriggers) { (label, code) ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (currentCode == code) Color(0xFF3B82F6) else Color(0xFF2B3245))
+                                    .clickable {
+                                        if (pickingControllerSlot == 1) {
+                                            updateCurrent { it.copy(primaryButton = code) }
+                                        } else {
+                                            updateCurrent { it.copy(secondaryButton = code) }
+                                        }
+                                        pickingControllerSlot = 0
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { pickingControllerSlot = 0 }
+                    ) {
+                        Text("Close", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
+    if (pickingKeysForItem in current.items.indices) {
+        val targetItem = current.items[pickingKeysForItem]
+        val selectedKeys = remember(pickingKeysForItem, safeIdx) {
+            mutableStateListOf<String>().apply { addAll(targetItem.keys) }
+        }
+        Dialog(onDismissRequest = { pickingKeysForItem = -1 }) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF1A1F2E),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Pick Keys (up to 3): ${keysComboLabel(selectedKeys)}",
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
@@ -1006,40 +1472,48 @@ private fun RadialSettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(selectableRadialKeys) { (display, keycode) ->
+                            val isChosen = keycode in selectedKeys
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (draft[pickingKeyForIndex].key == keycode) Color(0xFF3B82F6)
-                                        else Color(0xFF2B3245)
-                                    )
+                                    .background(if (isChosen) Color(0xFF3B82F6) else Color(0xFF2B3245))
                                     .clickable {
-                                        val current = draft[pickingKeyForIndex]
-                                        val updatedLabel = if (current.label.isBlank() || current.label == keyShortName(current.key)) {
-                                            display
-                                        } else {
-                                            current.label
+                                        if (isChosen) {
+                                            selectedKeys.remove(keycode)
+                                        } else if (selectedKeys.size < 3) {
+                                            selectedKeys.add(keycode)
                                         }
-                                        draft[pickingKeyForIndex] = current.copy(label = updatedLabel, key = keycode)
-                                        pickingKeyForIndex = -1
                                     }
                                     .padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = display,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text(display, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                    OutlinedButton(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { pickingKeyForIndex = -1 }
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Close", color = Color.White)
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedKeys.clear() }
+                        ) {
+                            Text("Clear", color = Color.White, fontSize = 12.sp)
+                        }
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (selectedKeys.isNotEmpty()) {
+                                    val next = current.items.toMutableList()
+                                    next[pickingKeysForItem] = targetItem.copy(keys = selectedKeys.toList())
+                                    updateCurrent { it.copy(items = next) }
+                                }
+                                pickingKeysForItem = -1
+                            }
+                        ) {
+                            Text("Done", fontSize = 12.sp)
+                        }
                     }
                 }
             }
