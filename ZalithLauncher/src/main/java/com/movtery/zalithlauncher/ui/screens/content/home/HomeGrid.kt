@@ -23,6 +23,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -203,8 +204,8 @@ fun HomeGrid(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val systemCards = HomeCards.systemCards()
             if (!systemCards.isEmpty()) {
@@ -297,19 +298,24 @@ private fun AdjustingBar(
     }
 
     Surface(
-        modifier = Modifier.padding(all = 3.dp),
+        modifier = Modifier.padding(all = 4.dp),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = 3.dp
+        tonalElevation = 4.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        )
     ) {
         Row(
-            modifier = Modifier.padding(all = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AnimatedVisibility(visible = isServerCard && adjustingId != null) {
                 IconButton(
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(36.dp),
                     onClick = { adjustingId?.let(onShowSettings) }
                 ) {
                     Icon(
@@ -321,7 +327,7 @@ private fun AdjustingBar(
             }
 
             IconButton(
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(36.dp),
                 enabled = adjustingId != null,
                 onClick = { adjustingId?.let(state::removeCard) }
             ) {
@@ -335,7 +341,7 @@ private fun AdjustingBar(
             Spacer(Modifier.width(2.dp))
 
             IconButton(
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(36.dp),
                 onClick = { state.exitAdjusting() }
             ) {
                 Icon(
