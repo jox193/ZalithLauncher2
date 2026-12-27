@@ -51,7 +51,7 @@ object MobileGluesRenderer : ConfigurableRenderer {
             id = "MG_COUNT_LAUNCH",
             title = R.string.renderer_config_mg_count_launch_title,
             description = R.string.renderer_config_mg_count_launch_desc,
-            default = true,
+            default = false,
             target = ConfigTarget.Environment("MG_COUNT_LAUNCH")
         )
         choice(
@@ -196,7 +196,7 @@ object MobileGluesRenderer : ConfigurableRenderer {
             id = "maxGlslCacheSize",
             title = R.string.renderer_config_mg_glslcache_title,
             description = R.string.renderer_config_mg_glslcache_desc,
-            defaultValue = ConfigScalar.IntValue(32),
+            defaultValue = ConfigScalar.IntValue(64),
             emptyValue = ConfigScalar.IntValue(-1),
             target = ConfigTarget.JsonField("maxGlslCacheSize")
         )
@@ -204,7 +204,7 @@ object MobileGluesRenderer : ConfigurableRenderer {
             id = "enableExtTimerQuery",
             title = R.string.renderer_config_mg_ext_timer_title,
             description = R.string.renderer_config_mg_ext_timer_desc,
-            default = true,
+            default = false,
             target = ConfigTarget.JsonField("enableExtTimerQuery")
         )
         switch(
@@ -225,7 +225,7 @@ object MobileGluesRenderer : ConfigurableRenderer {
             id = "fsr1Setting",
             title = R.string.renderer_config_mg_fsr1_title,
             description = R.string.renderer_config_mg_fsr1_desc,
-            default = 0
+            default = 2
         ) {
             option(0, R.string.generic_disable)
             option(1, R.string.renderer_config_mg_fsr1_ultra_quality)
