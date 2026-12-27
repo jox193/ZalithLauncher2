@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -138,9 +140,90 @@ fun RendererSettingsScreen(
                         }
                     }
 
-                    ListSettingsCard(
+                    var profileStatus by remember { mutableStateOf<String?>(null) }
+                    val allRenderers = remember { Renderers.getRenderers() }
+                    val mobileGluesRenderer = remember(allRenderers) {
+                        allRenderers.firstOrNull {
+                            it.getRendererName().contains("MobileGlues", ignoreCase = true) ||
+                                it.getUniqueIdentifier().contains("mobileglues", ignoreCase = true)
+                        }
+                    }
+                    val ltwRenderer = remember(allRenderers) {
+                        allRenderers.firstOrNull {
+                            it.getRendererName().contains("LTW", ignoreCase = true) ||
+                                it.getUniqueIdentifier().contains("ltw", ignoreCase = true)
+                        }
+                    }
+
+                    NexaCraftRendererProfileCard(
                         modifier = Modifier.fillMaxWidth(),
                         position = CardPosition.Top,
+                        hasConfigDialog = configurableRenderer != null,
+                        statusText = profileStatus,
+                        onSelectStability = {
+                            mobileGluesRenderer?.let {
+                                RendererSettings.renderer.save(it.getUniqueIdentifier())
+                            }
+                            RendererSettings.sfpewPluginLayer.save(true)
+                            RendererSettings.sfpewRelaxedContext.save(false)
+                            RendererSettings.resolutionRule.save(ResolutionRule.PERCENTAGE)
+                            RendererSettings.resolutionRatio.save(100)
+                            RendererSettings.sustainedPerformance.save(false)
+                            RendererSettings.vsyncInZink.save(true)
+                            RendererSettings.dumpShaders.save(false)
+                            profileStatus = if (mobileGluesRenderer != null) {
+                                "تم تفعيل وضع الاستقرار (${mobileGluesRenderer.getRendererName()} • دقة 100%)"
+                            } else {
+                                "تم تفعيل وضع الاستقرار (دقة 100%)"
+                            }
+                        },
+                        onSelectBalanced = {
+                            mobileGluesRenderer?.let {
+                                RendererSettings.renderer.save(it.getUniqueIdentifier())
+                            }
+                            RendererSettings.sfpewPluginLayer.save(true)
+                            RendererSettings.sfpewRelaxedContext.save(false)
+                            RendererSettings.resolutionRule.save(ResolutionRule.PERCENTAGE)
+                            RendererSettings.resolutionRatio.save(85)
+                            RendererSettings.sustainedPerformance.save(true)
+                            RendererSettings.vsyncInZink.save(false)
+                            RendererSettings.dumpShaders.save(false)
+                            profileStatus = if (mobileGluesRenderer != null) {
+                                "تم تفعيل الوضع المتوسط (${mobileGluesRenderer.getRendererName()} • دقة 85%)"
+                            } else {
+                                "تم تفعيل الوضع المتوسط (دقة 85%)"
+                            }
+                        },
+                        onSelectPerformance = {
+                            val chosen = ltwRenderer ?: mobileGluesRenderer
+                            chosen?.let {
+                                RendererSettings.renderer.save(it.getUniqueIdentifier())
+                            }
+                            RendererSettings.sfpewPluginLayer.save(true)
+                            RendererSettings.sfpewRelaxedContext.save(true)
+                            RendererSettings.resolutionRule.save(ResolutionRule.PERCENTAGE)
+                            RendererSettings.resolutionRatio.save(75)
+                            RendererSettings.sustainedPerformance.save(true)
+                            RendererSettings.vsyncInZink.save(false)
+                            RendererSettings.dumpShaders.save(false)
+                            profileStatus = when {
+                                ltwRenderer != null -> "تم تفعيل وضع الأداء (${ltwRenderer.getRendererName()} • دقة 75%)"
+                                mobileGluesRenderer != null -> "تم تفعيل وضع الأداء (${mobileGluesRenderer.getRendererName()} • دقة 75% — LTW غير مضاف بعد)"
+                                else -> "تم تفعيل وضع الأداء (دقة 75%)"
+                            }
+                        },
+                        onOpenCustom = {
+                            if (configurableRenderer != null) {
+                                showConfigDialog = true
+                            } else {
+                                profileStatus = "الريندر الحالي لا يحتوي على إعدادات إضافية — اختر MobileGlues لفتح FSR1 و Cache"
+                            }
+                        }
+                    )
+
+                    ListSettingsCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        position = CardPosition.Middle,
                         unit = RendererSettings.renderer,
                         items = Renderers.getRenderers(),
                         title = stringResource(R.string.settings_renderer_global_renderer_title),
@@ -502,6 +585,80 @@ private fun CustomResolutionSettingsCard(
                     permitted = customResolutionRange(screenSize.height),
                     label = stringResource(R.string.settings_renderer_resolution_custom_height),
                     onValueChange = { RendererSettings.customResolutionHeight.save(it) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NexaCraftRendererProfileCard(
+    modifier: Modifier = Modifier,
+    position: CardPosition = CardPosition.Top,
+    hasConfigDialog: Boolean,
+    statusText: String?,
+    onSelectStability: () -> Unit,
+    onSelectBalanced: () -> Unit,
+    onSelectPerformance: () -> Unit,
+    onOpenCustom: () -> Unit
+) {
+    SettingsCard(
+        modifier = modifier,
+        position = position
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(all = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TitleAndSummary(
+                title = "أوضاع الريندر الذكية (NexaCraft)",
+                summary = "اختر وضعاً جاهزاً يضبط المحرك والدقة والأداء تلقائياً، أو افتح الإعدادات المهمة"
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = onSelectStability
+                ) {
+                    Text(text = "الاستقرار")
+                }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = onSelectBalanced
+                ) {
+                    Text(text = "متوسط")
+                }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    onClick = onSelectPerformance
+                ) {
+                    Text(text = "الأداء")
+                }
+            }
+
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onOpenCustom
+            ) {
+                Text(
+                    text = if (hasConfigDialog) {
+                        "تعديل الإعدادات المهمة (FSR1 / Cache / GL Error)"
+                    } else {
+                        "تعديل الإعدادات المهمة"
+                    }
+                )
+            }
+
+            statusText?.let { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
