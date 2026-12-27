@@ -50,6 +50,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -169,7 +171,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.util.zip.ZipFile
 import java.util.*
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -559,6 +563,73 @@ fun ModsManagerScreen(
         val ctx = rememberAnimatedContext(isVisible = isVisible)
 
         var modsOperation by remember { mutableStateOf<ModsOperation>(ModsOperation.None) }
+        var scanReport by remember { mutableStateOf<ModScanReport?>(null) }
+        var isScanning by remember { mutableStateOf(false) }
+
+        LaunchedEffect(isScanning) {
+            if (isScanning) {
+                scanReport = withContext(Dispatchers.IO) { scanModsDependencies(modsDir) }
+                isScanning = false
+            }
+        }
+
+        scanReport?.let { report ->
+            AlertDialog(
+                onDismissRequest = { scanReport = null },
+                title = { Text(text = "نتيجة فحص المودات (${report.scannedCount})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (report.missingDeps.isEmpty() && report.duplicates.isEmpty()) {
+                            Text(text = "كل المودات والمكتبات تمام ومفيش حاجة ناقصة أو مكررة.")
+                        } else {
+                            if (report.missingDeps.isNotEmpty()) {
+                                Text(
+                                    text = "مكتبات أو مودات ناقصة (${report.missingDeps.size}):",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                report.missingDeps.take(12).forEach { (modName, depId) ->
+                                    Text(
+                                        text = "• $modName ← محتاج: $depId",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                            if (report.duplicates.isNotEmpty()) {
+                                Text(
+                                    text = "مودات مكررة (${report.duplicates.size}):",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                                report.duplicates.forEach { (id, files) ->
+                                    Text(
+                                        text = "• $id: ${files.joinToString(", ")}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { scanReport = null }) {
+                        Text(text = "حسناً")
+                    }
+                },
+                dismissButton = if (report.missingDeps.isNotEmpty()) {
+                    {
+                        TextButton(
+                            onClick = {
+                                scanReport = null
+                                swapToDownload()
+                            }
+                        ) {
+                            Text(text = "بحث وتحميل")
+                        }
+                    }
+                } else null
+            )
+        }
 
         ModsOperation(
             modsOperation = modsOperation,
@@ -626,6 +697,7 @@ fun ModsManagerScreen(
                         contentManager.clearSelection()
                     },
                     swapToDownload = swapToDownload,
+                    onScanMods = { if (!isScanning) isScanning = true },
                     refresh = { contentManager.refresh() },
                     submitError = submitError,
                     enabled = loadingState is LoadingState.None,
@@ -721,6 +793,7 @@ private fun ModsActionsHeader(
     onSelectAll: () -> Unit,
     onClearModsSelected: () -> Unit,
     swapToDownload: () -> Unit,
+    onScanMods: () -> Unit = {},
     refresh: () -> Unit,
     submitError: (ErrorViewModel.ThrowableMessage) -> Unit = {},
     inputFieldColor: Color = itemColor(),
@@ -921,6 +994,13 @@ private fun ModsActionsHeader(
                                 taskBuilder(uris)
                             )
                         },
+                        enabled = enabled,
+                    )
+
+                    IconTextButton(
+                        onClick = onScanMods,
+                        painter = painterResource(R.drawable.ic_info_outlined),
+                        text = "فحص",
                         enabled = enabled,
                     )
 
@@ -1418,3 +1498,80 @@ private fun LocalModInfoTooltip(
     }
 }
 
+
+
+// ------------
+// Lightweight Offline Mod Dependency & Duplicate Scanner (runs ONLY on user tap)
+// ------------
+private data class ModScanReport(
+    val scannedCount: Int,
+    val missingDeps: List<Pair<String, String>>, // modName -> missingDepId
+    val duplicates: Map<String, List<String>>    // modId -> list of jar filenames
+)
+
+private fun scanModsDependencies(modsDir: File): ModScanReport {
+    val jarFiles = modsDir.listFiles { f ->
+        f.isFile && f.name.endsWith(".jar", ignoreCase = true)
+    }?.sortedBy { it.name.lowercase(Locale.ROOT) } ?: emptyList()
+
+    val installedIds = mutableSetOf<String>()
+    val idToFiles = mutableMapOf<String, MutableList<String>>()
+    val modDepends = mutableListOf<Triple<String, String, List<String>>>() // (displayName, modId, deps)
+
+    val ignoredDeps = setOf(
+        "fabricloader", "minecraft", "java", "fabric", "mixinextras", "quilt_loader"
+    )
+
+    for (jar in jarFiles) {
+        runCatching {
+            ZipFile(jar).use { zip ->
+                val fabricEntry = zip.getEntry("fabric.mod.json") ?: return@use
+                val text = zip.getInputStream(fabricEntry).bufferedReader().use { it.readText() }
+                val json = JSONObject(text)
+                val id = json.optString("id").trim()
+                val name = json.optString("name").ifBlank { id.ifBlank { jar.name } }
+                if (id.isNotEmpty()) {
+                    installedIds.add(id)
+                    idToFiles.getOrPut(id) { mutableListOf() }.add(jar.name)
+                }
+                val provides = json.optJSONArray("provides")
+                if (provides != null) {
+                    for (i in 0 until provides.length()) {
+                        val alias = provides.optString(i).trim()
+                        if (alias.isNotEmpty()) installedIds.add(alias)
+                    }
+                }
+                val dependsObj = json.optJSONObject("depends")
+                if (dependsObj != null) {
+                    val deps = mutableListOf<String>()
+                    val keys = dependsObj.keys()
+                    while (keys.hasNext()) {
+                        val depId = keys.next().trim()
+                        if (depId.isNotEmpty() && depId !in ignoredDeps) {
+                            deps.add(depId)
+                        }
+                    }
+                    if (deps.isNotEmpty()) {
+                        modDepends.add(Triple(name, id, deps))
+                    }
+                }
+            }
+        }
+    }
+
+    val missing = mutableListOf<Pair<String, String>>()
+    for ((modName, _, deps) in modDepends) {
+        for (depId in deps) {
+            if (depId !in installedIds) {
+                missing.add(modName to depId)
+            }
+        }
+    }
+
+    val duplicates = idToFiles.filterValues { it.size > 1 }
+    return ModScanReport(
+        scannedCount = jarFiles.size,
+        missingDeps = missing.distinct(),
+        duplicates = duplicates
+    )
+}
