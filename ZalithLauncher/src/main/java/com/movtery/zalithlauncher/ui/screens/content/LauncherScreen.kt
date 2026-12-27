@@ -41,7 +41,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import android.app.ActivityManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.shape.RoundedCornerShape
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -602,6 +609,76 @@ private fun ActionMenuContent(
                 },
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            // NexaCraft Smart RAM Guard & 1-Tap Cleaner strip
+            val context = LocalContext.current
+            var availRamMb by remember { mutableStateOf(getAvailableRamMb(context)) }
+            var cleaning by remember { mutableStateOf(false) }
+
+            LaunchedEffect(cleaning) {
+                if (cleaning) {
+                    val result = withContext(Dispatchers.IO) { cleanLauncherCacheAndLogs(context) }
+                    availRamMb = getAvailableRamMb(context)
+                    val freedMb = String.format("%.1f", result.freedBytes / (1024f * 1024f))
+                    Toast.makeText(
+                        context,
+                        "تم تنظيف ${result.deletedFiles} ملف ($freedMb MB) • الرام المتاحة: ${availRamMb} MB",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    cleaning = false
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (availRamMb > 0) {
+                    val isLowRam = availRamMb < 1100
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isLowRam) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                        }
+                    ) {
+                        Text(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            text = if (isLowRam) {
+                                "⚠ رام منخفضة: ${availRamMb} MB"
+                            } else {
+                                "RAM: ${availRamMb} MB متاحة"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isLowRam) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                    onClick = { if (!cleaning) cleaning = true }
+                ) {
+                    Text(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        text = if (cleaning) "..." else "تنظيف",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1
+                    )
+                }
+            }
+
             val accShape = rememberSettingsCardShape(CardPosition.Top)
             val bottomShape = rememberSettingsCardShape(CardPosition.Bottom)
 
@@ -739,4 +816,47 @@ private fun ActionMenu(
         toVersionManageScreen = toVersionManageScreen,
         toVersionSettingsScreen = toVersionSettingsScreen,
     )
+}
+
+
+private data class CleanupSummary(val deletedFiles: Int, val freedBytes: Long)
+
+private fun cleanLauncherCacheAndLogs(context: Context): CleanupSummary {
+    var deleted = 0
+    var freed = 0L
+
+    fun purgeDir(dir: File, predicate: (File) -> Boolean) {
+        if (!dir.exists() || !dir.isDirectory) return
+        runCatching {
+            dir.walkTopDown().maxDepth(4).filter { it.isFile && predicate(it) }.forEach { f ->
+                val size = f.length()
+                if (runCatching { f.delete() }.getOrDefault(false)) {
+                    deleted++
+                    freed += size
+                }
+            }
+        }
+    }
+
+    // 1. Android temp cache
+    purgeDir(context.cacheDir) { true }
+    // 2. Old gzipped logs, old crash reports, and .tmp leftovers
+    val roots = listOfNotNull(context.getExternalFilesDir(null), context.filesDir)
+    roots.forEach { root ->
+        purgeDir(root) { f ->
+            val name = f.name.lowercase()
+            name.endsWith(".tmp") ||
+                name.endsWith(".log.gz") ||
+                (name.startsWith("crash-") && name.endsWith(".txt"))
+        }
+    }
+
+    return CleanupSummary(deleted, freed)
+}
+
+private fun getAvailableRamMb(context: Context): Int {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return -1
+    val info = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(info)
+    return (info.availMem / (1024L * 1024L)).toInt()
 }
