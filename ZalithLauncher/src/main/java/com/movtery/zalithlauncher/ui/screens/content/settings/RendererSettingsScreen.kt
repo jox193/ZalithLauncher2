@@ -172,7 +172,7 @@ fun RendererSettingsScreen(
                             RendererSettings.vsyncInZink.save(true)
                             RendererSettings.dumpShaders.save(false)
                             profileStatus = if (mobileGluesRenderer != null) {
-                                "تم تفعيل وضع الاستقرار (${mobileGluesRenderer.getRendererName()} • دقة 100%)"
+                                "تم تفعيل وضع الاستقرار (${mobileGluesRenderer.getRendererName()} • دقة 100% • FSR1 Off)"
                             } else {
                                 "تم تفعيل وضع الاستقرار (دقة 100%)"
                             }
@@ -184,14 +184,14 @@ fun RendererSettingsScreen(
                             RendererSettings.sfpewPluginLayer.save(true)
                             RendererSettings.sfpewRelaxedContext.save(false)
                             RendererSettings.resolutionRule.save(ResolutionRule.PERCENTAGE)
-                            RendererSettings.resolutionRatio.save(85)
+                            RendererSettings.resolutionRatio.save(100)
                             RendererSettings.sustainedPerformance.save(true)
                             RendererSettings.vsyncInZink.save(false)
                             RendererSettings.dumpShaders.save(false)
                             profileStatus = if (mobileGluesRenderer != null) {
-                                "تم تفعيل الوضع المتوسط (${mobileGluesRenderer.getRendererName()} • دقة 85%)"
+                                "تم تفعيل الوضع المتوسط (${mobileGluesRenderer.getRendererName()} • دقة 100% + FSR1 Quality)"
                             } else {
-                                "تم تفعيل الوضع المتوسط (دقة 85%)"
+                                "تم تفعيل الوضع المتوسط (دقة 100%)"
                             }
                         },
                         onSelectPerformance = {
