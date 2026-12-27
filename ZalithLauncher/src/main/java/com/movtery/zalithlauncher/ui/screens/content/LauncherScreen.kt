@@ -557,7 +557,7 @@ private fun PetModelContent(
         lightAzimuth = lightAzimuth,
         animation = PetAnimation.Idle,
         tapReaction = PetTapReaction.Interact,
-        dragYaw = false
+        dragYaw = true
     )
 }
 
