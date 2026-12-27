@@ -47,7 +47,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -378,85 +380,12 @@ private fun GameActionContent(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        // 分辨率规则与游戏窗口分辨率
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // 分辨率规则
-                MenuListLayout(
-                    modifier = Modifier.fillMaxWidth(),
-                    title = stringResource(R.string.settings_renderer_resolution_rule_title),
-                    items = ResolutionRule.entries,
-                    currentItem = RendererSettings.resolutionRule.state,
-                    onItemChange = { rule ->
-                        RendererSettings.resolutionRule.save(rule)
-                        // 自定义分辨率尚未初始化时，以屏幕真实宽高填充
-                        if (rule == ResolutionRule.CUSTOM) {
-                            ensureCustomResolutionInitialized(context)
-                        }
-                        onRefreshWindowSize()
-                    },
-                    getItemText = { stringResource(it.nameRes) },
-                    color = color,
-                    contentColor = contentColor,
-                )
-
-                // 百分比分辨率
-                AnimatedVisibility(
-                    visible = RendererSettings.resolutionRule.state == ResolutionRule.PERCENTAGE,
-                    enter = fadeIn(animationSpec = getAnimateTween()) +
-                            expandVertically(animationSpec = getAnimateTween()),
-                    exit = fadeOut(animationSpec = getAnimateTween()) +
-                            shrinkVertically(animationSpec = getAnimateTween())
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                    ) {
-                        MenuSliderLayout(
-                            modifier = Modifier.fillMaxWidth(),
-                            title = stringResource(R.string.settings_renderer_resolution_scale_title),
-                            value = RendererSettings.resolutionRatio.state,
-                            valueRange = RendererSettings.resolutionRatio.floatRange,
-                            onValueChange = { value ->
-                                RendererSettings.resolutionRatio.updateState(value)
-                            },
-                            onValueChangeFinished = { value ->
-                                RendererSettings.resolutionRatio.save(value)
-                                onRefreshWindowSize()
-                            },
-                            suffix = "%",
-                            color = color,
-                            contentColor = contentColor,
-                        )
-                    }
-                }
-
-                // 自定义分辨率
-                AnimatedVisibility(
-                    visible = RendererSettings.resolutionRule.state == ResolutionRule.CUSTOM,
-                    enter = fadeIn(animationSpec = getAnimateTween()) +
-                            expandVertically(animationSpec = getAnimateTween()),
-                    exit = fadeOut(animationSpec = getAnimateTween()) +
-                            shrinkVertically(animationSpec = getAnimateTween())
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                    ) {
-                        CustomResolutionContent(onValueCommitted = onRefreshWindowSize)
-                    }
-                }
-            }
-        }
+        // Resolution controls intentionally removed here to avoid conflicting with NexaCraft smart performance modes / FSR1.
     }
 }
 
 /**
- * 自定义分辨率的宽高输入卡片
+ * 自定义分辨率的宽高输入卡片 (kept unused for minimal diff)
  */
 @Composable
 private fun CustomResolutionContent(
@@ -757,6 +686,7 @@ private fun ControlGamepad(
     contentColor: Color = onCardColor(),
 ) {
     val listState = rememberLazyListState()
+    var showGamepadSettings by remember { mutableStateOf(false) }
     //重映射相关设置仅在映射模式下可用
     val remapEnabled = ControlSettings.gamepadControl.state &&
             ControlSettings.gamepadInputMode.state == GamepadInputMode.Mapped
@@ -798,9 +728,18 @@ private fun ControlGamepad(
         }
 
         item {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
+            MenuTextButton(
+                modifier = Modifier.fillMaxWidth(),
+                text = if (showGamepadSettings) "إخفاء تخصيص الجيم باد ▲" else "تخصيص تحكم الجيم باد ▼",
+                onClick = { showGamepadSettings = !showGamepadSettings },
+                color = color,
+                contentColor = contentColor,
+                enabled = ControlSettings.gamepadControl.state,
+            )
         }
 
+        if (showGamepadSettings) {
         //手柄死区缩放
         item {
             MenuSliderLayout(
@@ -880,6 +819,7 @@ private fun ControlGamepad(
                     enabled = false
                 )
             }
+        }
         }
     }
 }
