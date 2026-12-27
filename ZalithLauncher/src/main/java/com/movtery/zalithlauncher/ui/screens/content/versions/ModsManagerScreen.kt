@@ -608,6 +608,17 @@ fun ModsManagerScreen(
                                     )
                                 }
                             }
+                            if (report.missingPerfMods.isNotEmpty()) {
+                                Text(
+                                    text = "مودات أداء مقترحة ناقصة:",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "• ${report.missingPerfMods.joinToString(" • ")}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     }
                 },
@@ -616,7 +627,7 @@ fun ModsManagerScreen(
                         Text(text = "حسناً")
                     }
                 },
-                dismissButton = if (report.missingDeps.isNotEmpty()) {
+                dismissButton = if (report.missingDeps.isNotEmpty() || report.missingPerfMods.isNotEmpty()) {
                     {
                         TextButton(
                             onClick = {
@@ -1506,7 +1517,8 @@ private fun LocalModInfoTooltip(
 private data class ModScanReport(
     val scannedCount: Int,
     val missingDeps: List<Pair<String, String>>, // modName -> missingDepId
-    val duplicates: Map<String, List<String>>    // modId -> list of jar filenames
+    val duplicates: Map<String, List<String>>,   // modId -> list of jar filenames
+    val missingPerfMods: List<String>            // recommended performance mods not installed
 )
 
 private fun scanModsDependencies(modsDir: File): ModScanReport {
@@ -1568,10 +1580,21 @@ private fun scanModsDependencies(modsDir: File): ModScanReport {
         }
     }
 
+    val perfChecklist = listOf(
+        "sodium" to "Sodium",
+        "lithium" to "Lithium",
+        "ferritecore" to "FerriteCore",
+        "entityculling" to "Entity Culling"
+    )
+    val missingPerf = perfChecklist.filter { (id, _) ->
+        id !in installedIds && jarFiles.none { it.name.contains(id, ignoreCase = true) }
+    }.map { it.second }
+
     val duplicates = idToFiles.filterValues { it.size > 1 }
     return ModScanReport(
         scannedCount = jarFiles.size,
         missingDeps = missing.distinct(),
-        duplicates = duplicates
+        duplicates = duplicates,
+        missingPerfMods = missingPerf
     )
 }
