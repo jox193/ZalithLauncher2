@@ -324,6 +324,22 @@ androidComponents {
                     task.inputs.property("lwjglArch", projectArch)
                     task.doLast {
                         val assetsDir = task.outputDir.get().asFile
+                        // Extract lwjgl-3.3.3-natives-release.aar assets directly to avoid duplicate AAR namespace manifest conflict
+                        val lwjgl333Aar = file("libs/lwjgl-3.3.3-natives-release.aar")
+                        if (lwjgl333Aar.isFile) {
+                            java.util.zip.ZipFile(lwjgl333Aar).use { zip ->
+                                zip.entries().asSequence().forEach { entry ->
+                                    if (!entry.isDirectory && entry.name.startsWith("assets/")) {
+                                        val outFile = File(assetsDir, entry.name.removePrefix("assets/"))
+                                        outFile.parentFile?.mkdirs()
+                                        zip.getInputStream(entry).use { input ->
+                                            outFile.outputStream().use { output -> input.copyTo(output) }
+                                        }
+                                    }
+                                }
+                            }
+                            logger.lifecycle("[LWJGL333Fix] Extracted assets from ${lwjgl333Aar.name}")
+                        }
                         val tag = "JREAssetsCleanup"
                         logger.lifecycle("[$tag] arch: $projectArch")
                         val jreList = listOf("jre-8", "jre-17", "jre-21", "jre-25")
