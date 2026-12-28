@@ -18,6 +18,7 @@
 
 package com.movtery.zalithlauncher.ui.screens.game.elements
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -794,6 +795,28 @@ private fun ControlGamepad(
         contentPadding = PaddingValues(all = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Permanent Hide / Show toggle for Radial Menu (synced live via SharedPreferences)
+        item {
+            val radialCtx = LocalContext.current
+            val radialPrefs = remember(radialCtx) {
+                radialCtx.getSharedPreferences("controlforge_radial_prefs", Context.MODE_PRIVATE)
+            }
+            var radialHidden by remember {
+                mutableStateOf(radialPrefs.getBoolean("radial_fully_hidden", false))
+            }
+            MenuSwitchButton(
+                modifier = Modifier.fillMaxWidth(),
+                text = "إخفاء القائمة الدائرية نهائياً (R)",
+                switch = radialHidden,
+                onSwitch = { hidden ->
+                    radialHidden = hidden
+                    radialPrefs.edit().putBoolean("radial_fully_hidden", hidden).apply()
+                },
+                color = color,
+                contentColor = contentColor,
+            )
+        }
+
         // Master switch
         item {
             MenuSwitchButton(
