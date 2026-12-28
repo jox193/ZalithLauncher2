@@ -325,18 +325,37 @@ androidComponents {
                     task.doLast {
                         val assetsDir = task.outputDir.get().asFile
                         // Extract lwjgl-3.3.3-natives-release.aar assets directly to avoid duplicate AAR namespace manifest conflict
-                        val lwjgl333Aar = file("libs/lwjgl-3.3.3-natives-release.aar")
+                        val lwjgl333Aar: java.io.File = file("libs/lwjgl-3.3.3-natives-release.aar")
                         if (lwjgl333Aar.isFile) {
-                            java.util.zip.ZipFile(lwjgl333Aar).use { zip ->
-                                zip.entries().asSequence().forEach { entry ->
-                                    if (!entry.isDirectory && entry.name.startsWith("assets/")) {
-                                        val outFile = File(assetsDir, entry.name.removePrefix("assets/"))
+                            val zip = java.util.zip.ZipFile(lwjgl333Aar)
+                            try {
+                                val entries = zip.entries()
+                                val buffer = ByteArray(8192)
+                                while (entries.hasMoreElements()) {
+                                    val entry: java.util.zip.ZipEntry = entries.nextElement()
+                                    val entryName: String = entry.name
+                                    if (!entry.isDirectory && entryName.startsWith("assets/")) {
+                                        val outFile = java.io.File(assetsDir, entryName.removePrefix("assets/"))
                                         outFile.parentFile?.mkdirs()
-                                        zip.getInputStream(entry).use { input ->
-                                            outFile.outputStream().use { output -> input.copyTo(output) }
+                                        val input: java.io.InputStream = zip.getInputStream(entry)
+                                        try {
+                                            val fos = java.io.FileOutputStream(outFile)
+                                            try {
+                                                var read = input.read(buffer)
+                                                while (read != -1) {
+                                                    fos.write(buffer, 0, read)
+                                                    read = input.read(buffer)
+                                                }
+                                            } finally {
+                                                fos.close()
+                                            }
+                                        } finally {
+                                            input.close()
                                         }
                                     }
                                 }
+                            } finally {
+                                zip.close()
                             }
                             logger.lifecycle("[LWJGL333Fix] Extracted assets from ${lwjgl333Aar.name}")
                         }
