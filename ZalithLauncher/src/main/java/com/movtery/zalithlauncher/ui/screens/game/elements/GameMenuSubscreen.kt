@@ -89,6 +89,24 @@ import com.movtery.zalithlauncher.utils.animation.getAnimateTween
 import com.movtery.zalithlauncher.utils.customResolutionRange
 import com.movtery.zalithlauncher.utils.ensureCustomResolutionInitialized
 import com.movtery.zalithlauncher.utils.getRealScreenSize
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import com.movtery.zalithlauncher.ui.components.CheckChip
+import com.movtery.zalithlauncher.ui.components.LittleTextLabel
+import com.movtery.zalithlauncher.ui.components.SimpleAlertDialog
+import com.movtery.zalithlauncher.ui.components.SimpleEditDialog
+import com.movtery.zalithlauncher.ui.components.marquee
+import com.movtery.zalithlauncher.ui.control.GamepadBindingKeyboard
+import com.movtery.zalithlauncher.ui.control.gamepad.GamepadMap
+import com.movtery.zalithlauncher.ui.control.gamepad.JoystickMode
+import com.movtery.zalithlauncher.ui.control.gamepad.getNameByGamepadEvent
+import com.movtery.zalithlauncher.utils.string.isEmptyOrBlank
+import com.movtery.zalithlauncher.viewmodel.GAMEPAD_CONFIG_NAME_LENGTH
 import com.movtery.zalithlauncher.viewmodel.GamepadViewModel
 
 private data class IconTab(val iconRes: Int, val iconSize: Dp = 18.dp)
@@ -686,17 +704,97 @@ private fun ControlGamepad(
     contentColor: Color = onCardColor(),
 ) {
     val listState = rememberLazyListState()
-    var showGamepadSettings by remember { mutableStateOf(false) }
-    //重映射相关设置仅在映射模式下可用
+    var editKeyInGame by remember { mutableStateOf(true) }
+    var refreshed by remember { mutableStateOf(false) }
+    var bindingMap by remember { mutableStateOf<GamepadMap?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+
+    val currentMapping = remember(refreshed) {
+        gamepadViewModel.currentMapping
+    }
+    val configList = remember(refreshed) {
+        gamepadViewModel.getAllConfigKeys()
+    }
     val remapEnabled = ControlSettings.gamepadControl.state &&
             ControlSettings.gamepadInputMode.state == GamepadInputMode.Mapped
+
+    bindingMap?.let { targetMap ->
+        val selectedKeys = remember(targetMap, editKeyInGame) {
+            (gamepadViewModel.currentMapping?.findByMap(targetMap, inGame = editKeyInGame)?.toList()
+                ?: emptyList()).toMutableList()
+        }
+        GamepadBindingKeyboard(
+            selectedKeys = selectedKeys,
+            onKeyAdd = { key ->
+                selectedKeys.add(key)
+                gamepadViewModel.currentMapping?.saveMapping(targetMap, selectedKeys.toSet(), editKeyInGame)
+                refreshed = !refreshed
+            },
+            onKeyRemove = { key ->
+                selectedKeys.remove(key)
+                gamepadViewModel.currentMapping?.saveMapping(targetMap, selectedKeys.toSet(), editKeyInGame)
+                refreshed = !refreshed
+            },
+            onDismissRequest = { bindingMap = null }
+        )
+    }
+
+    if (showCreateDialog) {
+        var name by remember { mutableStateOf("") }
+        val isContains = remember(name) {
+            if (!name.isEmptyOrBlank()) gamepadViewModel.containsConfig(name) else false
+        }
+        val isNameEmpty = name.isEmptyOrBlank()
+        SimpleEditDialog(
+            title = stringResource(R.string.settings_gamepad_config_create),
+            value = name,
+            onValueChange = { name = it.take(GAMEPAD_CONFIG_NAME_LENGTH) },
+            label = {
+                Text("${stringResource(R.string.settings_gamepad_config_create_name)} (${name.length}/$GAMEPAD_CONFIG_NAME_LENGTH)")
+            },
+            isError = isContains || isNameEmpty,
+            supportingText = {
+                if (isContains) Text(stringResource(R.string.settings_gamepad_config_create_contains))
+                else if (isNameEmpty) Text(stringResource(R.string.generic_cannot_empty))
+            },
+            singleLine = true,
+            onConfirm = {
+                if (!isContains && !isNameEmpty) {
+                    gamepadViewModel.createNewConfig(
+                        name = name,
+                        onContainsConfig = {},
+                        onFinished = { refreshed = !refreshed }
+                    )
+                    showCreateDialog = false
+                }
+            },
+            onDismissRequest = { showCreateDialog = false }
+        )
+    }
+
+    if (showDeleteDialog && currentMapping != null) {
+        SimpleAlertDialog(
+            title = stringResource(R.string.settings_gamepad_config_delete),
+            text = stringResource(R.string.settings_gamepad_config_delete_message),
+            onDismiss = { showDeleteDialog = false },
+            onConfirm = {
+                gamepadViewModel.deleteConfig(
+                    name = currentMapping.name,
+                    onFinished = { refreshed = !refreshed }
+                )
+                showDeleteDialog = false
+            }
+        )
+    }
+
     LazyColumn(
         modifier = modifier.lazyScrollWithBar(listState),
         state = listState,
         contentPadding = PaddingValues(all = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        //手柄控制总开关
+        // Master switch
         item {
             MenuSwitchButton(
                 modifier = Modifier.fillMaxWidth(),
@@ -708,11 +806,7 @@ private fun ControlGamepad(
             )
         }
 
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        //手柄输入模式
+        // Input mode
         item {
             MenuListLayout(
                 modifier = Modifier.fillMaxWidth(),
@@ -727,52 +821,7 @@ private fun ControlGamepad(
             )
         }
 
-        item {
-            Spacer(modifier = Modifier.height(4.dp))
-            MenuTextButton(
-                modifier = Modifier.fillMaxWidth(),
-                text = if (showGamepadSettings) "إخفاء تخصيص الجيم باد ▲" else "تخصيص تحكم الجيم باد ▼",
-                onClick = { showGamepadSettings = !showGamepadSettings },
-                color = color,
-                contentColor = contentColor,
-                enabled = ControlSettings.gamepadControl.state,
-            )
-        }
-
-        if (showGamepadSettings) {
-        //手柄死区缩放
-        item {
-            MenuSliderLayout(
-                modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.settings_gamepad_deadzone_title),
-                value = ControlSettings.gamepadDeadZoneScale.state,
-                valueRange = ControlSettings.gamepadDeadZoneScale.floatRange,
-                enabled = remapEnabled,
-                onValueChange = { ControlSettings.gamepadDeadZoneScale.updateState(it) },
-                onValueChangeFinished = { ControlSettings.gamepadDeadZoneScale.save(it) },
-                suffix = "%",
-                color = color,
-                contentColor = contentColor,
-            )
-        }
-
-        //摇杆指针灵敏度
-        item {
-            MenuSliderLayout(
-                modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.settings_gamepad_cursor_sensitivity_title),
-                value = ControlSettings.gamepadCursorSensitivity.state,
-                valueRange = ControlSettings.gamepadCursorSensitivity.floatRange,
-                enabled = remapEnabled,
-                onValueChange = { ControlSettings.gamepadCursorSensitivity.updateState(it) },
-                onValueChangeFinished = { ControlSettings.gamepadCursorSensitivity.save(it) },
-                suffix = "%",
-                color = color,
-                contentColor = contentColor,
-            )
-        }
-
-        //摇杆视角灵敏度
+        // Joystick camera sensitivity
         item {
             MenuSliderLayout(
                 modifier = Modifier.fillMaxWidth(),
@@ -788,38 +837,190 @@ private fun ControlGamepad(
             )
         }
 
-        //手柄映射配置切换
+        // Joystick cursor sensitivity
         item {
-            val list = remember(gamepadViewModel) {
-                gamepadViewModel.getAllConfigKeys()
-            }
+            MenuSliderLayout(
+                modifier = Modifier.fillMaxWidth(),
+                title = stringResource(R.string.settings_gamepad_cursor_sensitivity_title),
+                value = ControlSettings.gamepadCursorSensitivity.state,
+                valueRange = ControlSettings.gamepadCursorSensitivity.floatRange,
+                enabled = remapEnabled,
+                onValueChange = { ControlSettings.gamepadCursorSensitivity.updateState(it) },
+                onValueChangeFinished = { ControlSettings.gamepadCursorSensitivity.save(it) },
+                suffix = "%",
+                color = color,
+                contentColor = contentColor,
+            )
+        }
 
-            if (list.isNotEmpty()) {
+        // Deadzone
+        item {
+            MenuSliderLayout(
+                modifier = Modifier.fillMaxWidth(),
+                title = stringResource(R.string.settings_gamepad_deadzone_title),
+                value = ControlSettings.gamepadDeadZoneScale.state,
+                valueRange = ControlSettings.gamepadDeadZoneScale.floatRange,
+                enabled = remapEnabled,
+                onValueChange = { ControlSettings.gamepadDeadZoneScale.updateState(it) },
+                onValueChangeFinished = { ControlSettings.gamepadDeadZoneScale.save(it) },
+                suffix = "%",
+                color = color,
+                contentColor = contentColor,
+            )
+        }
+
+        // Joystick operation mode
+        item {
+            MenuListLayout(
+                modifier = Modifier.fillMaxWidth(),
+                title = stringResource(R.string.settings_gamepad_joystick_mode_title),
+                items = JoystickMode.entries,
+                currentItem = ControlSettings.joystickControlMode.state,
+                onItemChange = { ControlSettings.joystickControlMode.save(it) },
+                getItemText = { stringResource(it.titleRes) },
+                color = color,
+                contentColor = contentColor,
+                enabled = remapEnabled,
+            )
+        }
+
+        // Mapping profile selector + Create / Delete
+        item {
+            if (configList.isNotEmpty()) {
                 MenuListLayout(
                     modifier = Modifier.fillMaxWidth(),
                     title = stringResource(R.string.settings_gamepad_config_title),
-                    items = list,
+                    items = configList,
                     currentItem = ControlSettings.gamepadMappingConfig.state,
                     onItemChange = { name ->
                         ControlSettings.gamepadMappingConfig.save(name)
                         gamepadViewModel.reloadAllMappings()
+                        refreshed = !refreshed
                     },
                     getItemText = { it },
                     color = color,
                     contentColor = contentColor,
                     enabled = remapEnabled,
                 )
-            } else {
-                MenuTextButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    text = stringResource(R.string.settings_gamepad_config_no_items),
-                    onClick = {},
-                    color = color,
-                    contentColor = contentColor,
-                    enabled = false
-                )
             }
         }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MenuTextButton(
+                    modifier = Modifier.weight(1f),
+                    text = stringResource(R.string.settings_gamepad_config_create),
+                    onClick = { showCreateDialog = true },
+                    color = color,
+                    contentColor = contentColor,
+                    enabled = remapEnabled,
+                )
+                if (currentMapping != null) {
+                    MenuTextButton(
+                        modifier = Modifier.weight(1f),
+                        text = stringResource(R.string.settings_gamepad_config_delete),
+                        onClick = { showDeleteDialog = true },
+                        color = color,
+                        contentColor = contentColor,
+                        enabled = remapEnabled,
+                    )
+                }
+            }
+        }
+
+        // Full button remapping right inside the game
+        if (currentMapping != null) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CheckChip(
+                        selected = editKeyInGame,
+                        label = { Text(text = stringResource(R.string.settings_gamepad_mapping_in_game)) },
+                        onClick = { editKeyInGame = true },
+                        enabled = remapEnabled
+                    )
+                    CheckChip(
+                        selected = !editKeyInGame,
+                        label = { Text(text = stringResource(R.string.settings_gamepad_mapping_in_menu)) },
+                        onClick = { editKeyInGame = false },
+                        enabled = remapEnabled
+                    )
+                }
+            }
+
+            items(
+                count = GamepadMap.entries.size,
+                key = { GamepadMap.entries[it].identifier }
+            ) { idx ->
+                val item = GamepadMap.entries[idx]
+                val codes = remember(item, editKeyInGame, refreshed) {
+                    gamepadViewModel.currentMapping?.findByMap(item, inGame = editKeyInGame)?.toList()
+                        ?: emptyList()
+                }
+                BackgroundCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = remapEnabled) { bindingMap = item },
+                    color = color,
+                    contentColor = contentColor
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            modifier = Modifier.size(26.dp),
+                            painter = painterResource(item.getIconRes()),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (codes.isNotEmpty()) {
+                                    stringResource(R.string.settings_gamepad_mapping_bound)
+                                } else {
+                                    stringResource(R.string.settings_gamepad_mapping_unbound)
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            if (codes.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.marquee(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    codes.forEach { code ->
+                                        LittleTextLabel(text = getNameByGamepadEvent(code))
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                gamepadViewModel.currentMapping?.resetMapping(item, editKeyInGame)
+                                refreshed = !refreshed
+                            },
+                            enabled = remapEnabled
+                        ) {
+                            Icon(
+                                modifier = Modifier.size(18.dp),
+                                painter = painterResource(R.drawable.ic_restart_alt),
+                                contentDescription = stringResource(R.string.generic_reset)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
