@@ -22,7 +22,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -84,10 +86,9 @@ fun CardState.VersionCardContent(cardId: String) {
     val currentInteraction by rememberUpdatedState(interaction)
     val scope = rememberCoroutineScope()
 
-    val iconSize = compactIconSizeFor(sizeClass)
     val showLabel = sizeClass.height >= CardSizeClass.MEDIUM || sizeClass.width >= CardSizeClass.MEDIUM
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .homeCardTapGestures(
@@ -104,17 +105,22 @@ fun CardState.VersionCardContent(cardId: String) {
                 },
                 scope = scope
             )
-            .padding(8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
+        val labelReserve = if (showLabel) 22.dp else 0.dp
+        val maxSquare = minOf(maxWidth, (maxHeight - labelReserve).coerceAtLeast(36.dp))
+        val iconSize = maxSquare.coerceIn(36.dp, 128.dp)
+
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
         ) {
             VersionIconImage(
                 modifier = Modifier
                     .size(iconSize)
+                    .aspectRatio(1f)
                     .clip(CardIconShape),
                 version = version
             )
@@ -141,15 +147,6 @@ fun CardState.VersionCardContent(cardId: String) {
                 else -> Unit
             }
         }
-    }
-}
-
-private fun compactIconSizeFor(sizeClass: CardSize): Dp {
-    return when {
-        sizeClass.width >= CardSizeClass.LARGE && sizeClass.height >= CardSizeClass.LARGE -> 64.dp
-        sizeClass.width >= CardSizeClass.MEDIUM && sizeClass.height >= CardSizeClass.MEDIUM -> 52.dp
-        sizeClass.height == CardSizeClass.COMPACT -> 36.dp
-        else -> 44.dp
     }
 }
 
