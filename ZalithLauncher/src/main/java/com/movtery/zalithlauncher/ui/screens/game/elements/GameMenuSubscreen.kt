@@ -992,8 +992,8 @@ private fun ControlGamepad(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = remapEnabled) { bindingMap = item },
-                    color = color,
-                    contentColor = contentColor
+                    influencedByBackground = false,
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Row(
                         modifier = Modifier
