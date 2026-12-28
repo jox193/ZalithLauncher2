@@ -6,7 +6,11 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.*
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -325,21 +329,21 @@ androidComponents {
                     task.doLast {
                         val assetsDir = task.outputDir.get().asFile
                         // Extract lwjgl-3.3.3-natives-release.aar assets directly to avoid duplicate AAR namespace manifest conflict
-                        val lwjgl333Aar: java.io.File = file("libs/lwjgl-3.3.3-natives-release.aar")
+                        val lwjgl333Aar = file("libs/lwjgl-3.3.3-natives-release.aar")
                         if (lwjgl333Aar.isFile) {
-                            val zip = java.util.zip.ZipFile(lwjgl333Aar)
+                            val zip = ZipFile(lwjgl333Aar)
                             try {
                                 val entries = zip.entries()
                                 val buffer = ByteArray(8192)
                                 while (entries.hasMoreElements()) {
-                                    val entry: java.util.zip.ZipEntry = entries.nextElement()
+                                    val entry: ZipEntry = entries.nextElement()
                                     val entryName: String = entry.name
                                     if (!entry.isDirectory && entryName.startsWith("assets/")) {
-                                        val outFile = java.io.File(assetsDir, entryName.removePrefix("assets/"))
+                                        val outFile = File(assetsDir, entryName.removePrefix("assets/"))
                                         outFile.parentFile?.mkdirs()
-                                        val input: java.io.InputStream = zip.getInputStream(entry)
+                                        val input: InputStream = zip.getInputStream(entry)
                                         try {
-                                            val fos = java.io.FileOutputStream(outFile)
+                                            val fos = FileOutputStream(outFile)
                                             try {
                                                 var read = input.read(buffer)
                                                 while (read != -1) {
