@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.movtery.layer_controller.data.HideLayerWhen
 import com.movtery.layer_controller.data.VisibilityType
 import android.content.Context
+import android.content.SharedPreferences
 import android.view.KeyEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -100,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.movtery.layer_controller.event.ClickEvent
 import com.movtery.layer_controller.event.EventHandler
 import kotlinx.coroutines.delay
@@ -756,6 +759,19 @@ private fun RadialMenuOverlay(
     var triggerVisible by remember {
         mutableStateOf(prefs.getBoolean(RADIAL_KEY_VISIBLE, true))
     }
+    var radialFullyHidden by remember {
+        mutableStateOf(prefs.getBoolean("radial_fully_hidden", false))
+    }
+    androidx.compose.runtime.DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            when (key) {
+                "radial_fully_hidden" -> radialFullyHidden = sp.getBoolean("radial_fully_hidden", false)
+                RADIAL_KEY_VISIBLE -> triggerVisible = sp.getBoolean(RADIAL_KEY_VISIBLE, true)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var activeProfileIndex by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var openedByHold by remember { mutableStateOf(false) }
@@ -855,7 +871,7 @@ private fun RadialMenuOverlay(
         }
     }
 
-    if (triggerVisible) {
+    if (!radialFullyHidden && triggerVisible) {
         Box(
             modifier = Modifier
                 .offset { IntOffset(buttonX.roundToInt(), buttonY.roundToInt()) }
@@ -906,26 +922,36 @@ private fun RadialMenuOverlay(
                 fontWeight = FontWeight.Bold
             )
         }
-    } else {
+    } else if (!radialFullyHidden) {
         Box(
             modifier = Modifier
                 .offset {
                     IntOffset(
-                        (screenSize.width - with(density) { 26.dp.toPx() }).roundToInt().coerceAtLeast(0),
+                        (screenSize.width - with(density) { 30.dp.toPx() }).roundToInt().coerceAtLeast(0),
                         with(density) { 12.dp.toPx() }.roundToInt()
                     )
                 }
-                .size(22.dp)
+                .size(26.dp)
                 .clip(CircleShape)
-                .background(Color(0x441A1F2E))
-                .border(1.dp, Color(0x66FFFFFF), CircleShape)
-                .clickable { settingsOpen = true },
+                .background(Color(0x661A1F2E))
+                .border(1.dp, Color(0x88FFFFFF), CircleShape)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            menuOpen = !menuOpen
+                            selectedIndex = -1
+                        },
+                        onLongPress = {
+                            settingsOpen = true
+                        }
+                    )
+                },
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "R",
-                color = Color(0xAAFFFFFF),
-                fontSize = 10.sp,
+                text = if (menuOpen) "X" else "R",
+                color = Color(0xEEFFFFFF),
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -1142,18 +1168,22 @@ private fun RadialSettingsDialog(
         draftProfiles[safeIdx] = transform(draftProfiles[safeIdx])
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 580.dp),
-            shape = RoundedCornerShape(18.dp),
+                .fillMaxWidth(0.78f)
+                .widthIn(min = 420.dp, max = 760.dp)
+                .heightIn(max = 680.dp),
+            shape = RoundedCornerShape(20.dp),
             color = Color(0xFF1A1F2E),
             contentColor = Color.White
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "Radial Menus Settings",
